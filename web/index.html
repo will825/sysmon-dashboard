@@ -1,0 +1,137 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SysMon Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 20px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .card { border: 1px solid #ddd; border-radius: 12px; padding: 14px; }
+    .big { font-size: 22px; font-weight: 700; }
+    .muted { color: #666; font-size: 12px; }
+    .full { grid-column: 1 / -1; }
+
+    canvas { max-height: 320px; }
+    @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>SysMon Dashboard</h1>
+  <p class="muted">Live system monitoring (FastAPI + SQLite + Chart.js)</p>
+<div id="staleBanner" style="display:none; margin:12px 0; padding:10px; border-radius:12px; border:1px solid #c00; background:#ffe5e5; color:#700; ">
+  <strong>Warning:</strong> Data is stale. Collector may be down.
+  <span id="staleAge"></span>
+</div>
+
+
+  <div class="grid">
+    <div class="card"><div class="muted">CPU</div><div class="big" id="cpu">—</div></div>
+    <div class="card"><div class="muted">Memory</div><div class="big" id="mem">—</div></div>
+    <div class="card"><div class="muted">Disk</div><div class="big" id="disk">—</div></div>
+    <div class="card"><div class="muted">CPU Temp</div><div class="big" id="temp">—</div></div>
+    <div class="card"><div class="muted">System</div><div class="big" id="sysHost">—</div><div class="muted" id="sysMeta">—</div>
+    </div>
+
+  <div class="card full">
+    <h2 style="margin-top: 0;">CPU (last 30 min)</h2>
+    <canvas id="cpuChart"></canvas>
+  </div>
+
+
+<script>
+  const cpuEl = document.getElementById('cpu');
+  const memEl = document.getElementById('mem');
+  const diskEl = document.getElementById('disk');
+  const tempEl = document.getElementById('temp');
+  const sysHost = document.getElementById('sysHost');
+  const sysMeta = document.getElementById('sysMeta');
+
+  const staleBanner = document.getElementById('staleBanner');
+  const staleAge = document.getElementById('staleAge');
+
+  const ctx = document.getElementById('cpuChart').getContext('2d');
+  const cpuChart = new Chart(ctx, {
+    type: 'line',
+    data: { labels: [], datasets: [{ label: 'CPU %', data: [] }] },
+    options: { animation: false, scales: { y: { min: 0, max: 100 } } }
+  });
+
+  function tsToTime(ts) {
+    const d = new Date(ts * 1000);
+    return d.toLocaleTimeString();
+  }
+
+  function formatUptime(sec) {
+    if (sec === null || sec === undefined) return "n/a";
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h ${m}m`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  async function refreshSystem() {
+    const r = await fetch('/api/system');
+    const j = await r.json();
+
+    sysHost.textContent = j.hostname || '—';
+    sysMeta.textContent = `${j.os} | kernel ${j.kernel} | py ${j.python} | up ${formatUptime(j.uptime_sec)}`;
+  }
+
+
+  async function refreshStatus() {
+    const r = await fetch('/api/status?stale_after_sec=30');
+    const j = await r.json();
+    console.log("status", j);
+
+    if (j.stale) {
+      staleBanner.style.display = 'block';
+      staleAge.textContent = j.age_sec !== null ? ` (age: ${j.age_sec}s)` : '';
+    } else {
+      staleBanner.style.display = 'none';
+      staleAge.textContent = '';
+    }
+  }
+
+  async function refreshCurrent() {
+    const r = await fetch('/api/metrics/current');
+    const j = await r.json();
+    if (j.status === "no_data_yet") return;
+
+    cpuEl.textContent = `${j.cpu_percent.toFixed(1)}%`;
+    memEl.textContent = `${j.mem_percent.toFixed(1)}%`;
+    diskEl.textContent = `${j.disk_percent.toFixed(1)}%`;
+    tempEl.textContent = (j.cpu_temp_c === null) ? 'n/a' : `${Number(j.cpu_temp_c).toFixed(1)}°C`;
+  }
+
+  async function refreshHistory() {
+    const r = await fetch('/api/metrics/history?minutes=30');
+    const j = await r.json();
+
+    const labels = j.data.map(row => tsToTime(row.ts));
+    const cpu = j.data.map(row => row.cpu_percent);
+
+    cpuChart.data.labels = labels;
+    cpuChart.data.datasets[0].data = cpu;
+    cpuChart.update();
+  }
+
+  async function tick() {
+    try {
+      await refreshStatus();
+      await refreshCurrent();
+      await refreshHistory();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  tick();
+  refreshSystem();
+  setInterval(refreshSystem, 60000);
+
+  setInterval(tick, 5000);
+</script>
